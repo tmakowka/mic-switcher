@@ -3,19 +3,34 @@ use std::mem::size_of;
 
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
     FrameRect, GetDC, GetDeviceCaps, InvalidateRect, ReleaseDC, SelectObject, SetBkMode,
     SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL,
-    FW_SEMIBOLD, HBRUSH, HFONT, LOGPIXELSY, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    FW_SEMIBOLD, HBRUSH, HDC, HFONT, LOGPIXELSY, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, KillTimer,
     RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HWND_TOPMOST, LWA_ALPHA,
     SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -41,6 +56,23 @@ impl OsdAccent {
             OsdAccent::Muted => COLORREF(0x0044_44EF),   // RGB(239, 68, 68)
         }
     }
+
+    fn d2d_color(self) -> D2D1_COLOR_F {
+        match self {
+            OsdAccent::Info => rgb_f(37, 99, 235),
+            OsdAccent::Unmuted => rgb_f(22, 163, 74),
+            OsdAccent::Muted => rgb_f(239, 68, 68),
+        }
+    }
+}
+
+fn rgb_f(r: u8, g: u8, b: u8) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: 1.0,
+    }
 }
 
 struct OsdData {
@@ -48,6 +80,40 @@ struct OsdData {
     subtitle: String,
     accent: OsdAccent,
     light_theme: bool,
+    d2d_target: Option<ID2D1DCRenderTarget>,
+    dwrite_factory: Option<IDWriteFactory>,
+}
+
+impl OsdData {
+    unsafe fn new() -> Self {
+        let d2d_target = D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+            .ok()
+            .and_then(|factory| {
+                let props = D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                };
+                factory.CreateDCRenderTarget(&props).ok()
+            });
+
+        let dwrite_factory =
+            DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok();
+
+        Self {
+            title: String::new(),
+            subtitle: String::new(),
+            accent: OsdAccent::Info,
+            light_theme: false,
+            d2d_target,
+            dwrite_factory,
+        }
+    }
 }
 
 pub struct OsdOverlay {
@@ -68,12 +134,7 @@ impl OsdOverlay {
             };
             RegisterClassW(&wc);
 
-            let initial = Box::into_raw(Box::new(OsdData {
-                title: String::new(),
-                subtitle: String::new(),
-                accent: OsdAccent::Info,
-                light_theme: false,
-            }));
+            let initial = Box::into_raw(Box::new(OsdData::new()));
 
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -82,8 +143,8 @@ impl OsdOverlay {
                 WS_POPUP,
                 0,
                 0,
-                340,
-                76,
+                380,
+                78,
                 None,
                 None,
                 hinstance,
@@ -118,7 +179,7 @@ impl OsdOverlay {
             }
 
             let scale = dpi_scale(self.hwnd);
-            let width = (360.0 * scale).round() as i32;
+            let width = (380.0 * scale).round() as i32;
             let height = (78.0 * scale).round() as i32;
             let margin = (16.0 * scale).round() as i32;
 
@@ -204,7 +265,10 @@ unsafe extern "system" fn osd_wnd_proc(
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !data_ptr.is_null() {
-                paint_osd(hwnd, hdc, &*data_ptr);
+                let data = &*data_ptr;
+                if paint_osd_d2d(hwnd, hdc, data).is_err() {
+                    paint_osd_gdi(hwnd, hdc, data);
+                }
             }
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
@@ -223,23 +287,159 @@ unsafe extern "system" fn osd_wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-unsafe fn paint_osd(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC, data: &OsdData) {
+unsafe fn create_text_format(
+    dwrite: &IDWriteFactory,
+    size: f32,
+    semi_bold: bool,
+) -> Result<IDWriteTextFormat> {
+    let weight = if semi_bold {
+        DWRITE_FONT_WEIGHT_SEMI_BOLD
+    } else {
+        DWRITE_FONT_WEIGHT_NORMAL
+    };
+    let format = dwrite.CreateTextFormat(
+        w!("Segoe UI"),
+        None,
+        weight,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        size,
+        w!(""),
+    )?;
+    format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+    format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+    let sign = dwrite.CreateEllipsisTrimmingSign(&format)?;
+    let trimming = DWRITE_TRIMMING {
+        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        delimiter: 0,
+        delimiterCount: 0,
+    };
+    format.SetTrimming(&trimming, &sign)?;
+    Ok(format)
+}
+
+unsafe fn paint_osd_d2d(hwnd: HWND, hdc: HDC, data: &OsdData) -> Result<()> {
+    let (Some(target), Some(dwrite)) = (&data.d2d_target, &data.dwrite_factory) else {
+        return Err(windows::core::Error::empty());
+    };
+
     let mut rc = RECT::default();
-    let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
+    let _ = GetClientRect(hwnd, &mut rc);
+
+    target.BindDC(hdc, &rc)?;
+    target.BeginDraw();
+
+    let draw_result = (|| -> Result<()> {
+        let (bg_color, border_color, title_color, sub_color) = if data.light_theme {
+            (
+                rgb_f(249, 249, 251),
+                rgb_f(212, 216, 220),
+                rgb_f(24, 24, 27),
+                rgb_f(91, 95, 102),
+            )
+        } else {
+            (
+                rgb_f(32, 32, 36),
+                rgb_f(54, 56, 61),
+                rgb_f(244, 244, 246),
+                rgb_f(168, 172, 180),
+            )
+        };
+
+        target.Clear(Some(&bg_color));
+
+        let scale = dpi_scale(hwnd);
+        let w = rc.right as f32;
+        let h = rc.bottom as f32;
+
+        let border_brush = target.CreateSolidColorBrush(&border_color, None)?;
+        let border_rect = D2D_RECT_F {
+            left: 0.5,
+            top: 0.5,
+            right: (w - 0.5).max(1.0),
+            bottom: (h - 0.5).max(1.0),
+        };
+        target.DrawRectangle(&border_rect, &border_brush, 1.0, None);
+
+        let bar_brush = target.CreateSolidColorBrush(&data.accent.d2d_color(), None)?;
+        let bar_rect = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 5.0 * scale,
+            bottom: h,
+        };
+        target.FillRectangle(&bar_rect, &bar_brush);
+
+        let pad_x = 16.0 * scale;
+        let pad_y = 12.0 * scale;
+        let mid_y = 40.0 * scale;
+
+        let title_fmt = create_text_format(dwrite, 15.0 * scale, true)?;
+        let sub_fmt = create_text_format(dwrite, 12.5 * scale, false)?;
+
+        let title_brush = target.CreateSolidColorBrush(&title_color, None)?;
+        let sub_brush = target.CreateSolidColorBrush(&sub_color, None)?;
+
+        let title_u16: Vec<u16> = data.title.encode_utf16().collect();
+        if !title_u16.is_empty() {
+            let title_rect = D2D_RECT_F {
+                left: pad_x,
+                top: pad_y,
+                right: (w - pad_x).max(pad_x + 1.0),
+                bottom: mid_y,
+            };
+            target.DrawText(
+                &title_u16,
+                &title_fmt,
+                &title_rect,
+                &title_brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+
+        let sub_u16: Vec<u16> = data.subtitle.encode_utf16().collect();
+        if !sub_u16.is_empty() {
+            let sub_rect = D2D_RECT_F {
+                left: pad_x,
+                top: mid_y,
+                right: (w - pad_x).max(pad_x + 1.0),
+                bottom: (h - pad_y).max(mid_y + 1.0),
+            };
+            target.DrawText(
+                &sub_u16,
+                &sub_fmt,
+                &sub_rect,
+                &sub_brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+
+        Ok(())
+    })();
+
+    let end_result = target.EndDraw(None, None);
+    draw_result.and(end_result)
+}
+
+unsafe fn paint_osd_gdi(hwnd: HWND, hdc: HDC, data: &OsdData) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
 
     let (bg_color, border_color, title_color, sub_color) = if data.light_theme {
         (
-            COLORREF(0x00FB_F9F9), // #F9F9FB
-            COLORREF(0x00DC_D8D4), // subtle light border
-            COLORREF(0x001B_1818), // near black
-            COLORREF(0x0066_5F5B), // muted slate
+            COLORREF(0x00FB_F9F9),
+            COLORREF(0x00DC_D8D4),
+            COLORREF(0x001B_1818),
+            COLORREF(0x0066_5F5B),
         )
     } else {
         (
-            COLORREF(0x0024_2020), // #202024
-            COLORREF(0x003D_3836), // subtle dark border
-            COLORREF(0x00F6_F4F4), // near white
-            COLORREF(0x00B4_ACA8), // soft gray
+            COLORREF(0x0024_2020),
+            COLORREF(0x003D_3836),
+            COLORREF(0x00F6_F4F4),
+            COLORREF(0x00B4_ACA8),
         )
     };
 
