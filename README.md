@@ -45,3 +45,8 @@ Operational considerations:
 3. **Unsigned binary**: Local self-compiled builds are unsigned, so Windows Defender or SmartScreen may inspect the binary when copied or first launched.
 4. **Undocumented COM interface (`IPolicyConfig`)**: This is a compatibility consideration rather than a privilege-escalation risk—a future Windows update could alter the COM vtable layout, which at worst would cause switching to fail or crash.
 5. **Win32/COM FFI `unsafe` blocks**: The Rust `unsafe` blocks in `src/audio.rs`, `src/tray.rs`, `src/osd.rs`, and `src/icon.rs` interface exclusively with local Windows APIs and do not parse untrusted external input.
+
+## Development Stack
+
+This project was developed with AI assistance using **Google Antigravity CLI** and **Gemini 4 Neon**. The compiled binary itself is pure native Rust with no embedded AI or network dependencies.
+
