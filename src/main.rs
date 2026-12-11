@@ -2,6 +2,7 @@
 
 mod audio;
 mod autostart;
+mod i18n;
 mod icon;
 mod osd;
 mod tray;

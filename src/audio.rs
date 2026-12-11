@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
+use crate::i18n::{self, Lang};
+
 use windows::core::{implement, interface, GUID, HRESULT, HSTRING, PCWSTR, PWSTR, Result};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
@@ -517,18 +519,23 @@ pub fn escape_menu_text(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-pub fn format_tooltip(snapshot: &AudioSnapshot) -> String {
+pub fn format_tooltip(snapshot: &AudioSnapshot, lang: Lang) -> String {
+    let s = i18n::strings(lang);
     let mic = snapshot
         .active_mic_name
         .as_deref()
-        .unwrap_or("Kein Mikrofon");
+        .unwrap_or(s.tip_no_mic);
     let spk = snapshot
         .active_speaker_name
         .as_deref()
-        .unwrap_or("Keine Ausgabe");
-    let mute_tag = if snapshot.mic_muted { " [Stumm]" } else { "" };
+        .unwrap_or(s.tip_no_output);
+    let mute_tag = if snapshot.mic_muted {
+        s.tip_muted_tag
+    } else {
+        ""
+    };
 
-    let full = format!("Mic{}: {}\nTon: {}", mute_tag, mic, spk);
+    let full = format!("Mic{}: {}\n{}: {}", mute_tag, mic, s.tip_audio_label, spk);
     truncate_utf16_chars(&full, 127)
 }
 
@@ -653,10 +660,15 @@ mod tests {
             active_speaker_name: Some("Speakers".into()),
             mic_muted: true,
         };
-        let tip = format_tooltip(&snap);
-        assert!(tip.encode_utf16().count() <= 127);
-        assert!(tip.starts_with("Mic [Stumm]: "));
-        assert!(tip.ends_with("..."));
+        let tip_en = format_tooltip(&snap, Lang::En);
+        assert!(tip_en.encode_utf16().count() <= 127);
+        assert!(tip_en.starts_with("Mic [Muted]: "));
+        assert!(tip_en.ends_with("..."));
+
+        let tip_de = format_tooltip(&snap, Lang::De);
+        assert!(tip_de.encode_utf16().count() <= 127);
+        assert!(tip_de.starts_with("Mic [Stumm]: "));
+        assert!(tip_de.ends_with("..."));
     }
 
     #[test]

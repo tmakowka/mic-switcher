@@ -26,6 +26,7 @@ use crate::audio::{
     NotificationHandle, VolumeWatchHandle, WM_APP_AUDIO_CHANGED, WM_APP_MIC_VOLUME_CHANGED,
 };
 use crate::autostart;
+use crate::i18n::{self, Lang};
 use crate::icon::{create_mic_icon, is_light_taskbar};
 use crate::osd::{OsdAccent, OsdOverlay};
 
@@ -49,6 +50,7 @@ const CMD_SPEAKER_BASE: u32 = 3000;
 struct TrayState {
     hwnd: HWND,
     taskbar_created_msg: u32,
+    lang: Lang,
     light_taskbar: bool,
     mic_muted: bool,
     active_mic_id: Option<String>,
@@ -62,6 +64,7 @@ struct TrayState {
 
 impl TrayState {
     fn new(hwnd: HWND, taskbar_created_msg: u32) -> Result<Self> {
+        let lang = i18n::detect();
         let light_taskbar = is_light_taskbar();
         let snapshot = get_snapshot().ok();
         let mic_muted = snapshot.as_ref().map(|s| s.mic_muted).unwrap_or(false);
@@ -69,7 +72,7 @@ impl TrayState {
         let active_mic_name = snapshot.as_ref().and_then(|s| s.active_mic_name.clone());
         let tooltip = snapshot
             .as_ref()
-            .map(format_tooltip)
+            .map(|s| format_tooltip(s, lang))
             .unwrap_or_else(|| "Mic Switcher".to_string());
 
         let current_icon = create_mic_icon(light_taskbar, mic_muted)?;
@@ -95,6 +98,7 @@ impl TrayState {
         let state = Self {
             hwnd,
             taskbar_created_msg,
+            lang,
             light_taskbar,
             mic_muted,
             active_mic_id,
@@ -181,7 +185,7 @@ impl TrayState {
 
         let was_muted = self.mic_muted;
         let new_muted = snapshot.mic_muted;
-        let new_tooltip = format_tooltip(&snapshot);
+        let new_tooltip = format_tooltip(&snapshot, self.lang);
 
         let icon_needs_update = new_theme != self.light_taskbar || new_muted != self.mic_muted;
         let tip_needs_update = new_tooltip != self.last_tooltip;
@@ -209,50 +213,49 @@ impl TrayState {
         }
 
         if notify_external_mute && !was_muted && new_muted && !mic_changed {
-            self.show_osd(
-                "Mikrofon stummgeschaltet",
-                "Extern stumm — Alt+Shift+M zum Aktivieren",
-                OsdAccent::Muted,
-            );
+            let s = i18n::strings(self.lang);
+            self.show_osd(s.osd_ext_mute_title, s.osd_ext_mute_sub, OsdAccent::Muted);
         }
     }
 
     fn do_toggle_mute(&mut self) {
         if let Ok(new_mute) = toggle_mic_mute() {
             self.refresh(false, false);
+            let s = i18n::strings(self.lang);
             let mic_label = self
                 .active_mic_name
                 .as_deref()
-                .unwrap_or("Standardmikrofon")
+                .unwrap_or(s.osd_default_mic_fallback)
                 .to_string();
             if new_mute {
-                self.show_osd("Mikrofon stumm", &mic_label, OsdAccent::Muted);
+                self.show_osd(s.osd_muted_title, &mic_label, OsdAccent::Muted);
             } else {
-                self.show_osd("Mikrofon aktiv", &mic_label, OsdAccent::Unmuted);
+                self.show_osd(s.osd_unmuted_title, &mic_label, OsdAccent::Unmuted);
             }
         }
     }
 
     fn do_cycle_next(&mut self) {
         if let Ok(Some((target, updated))) = cycle_next_combo() {
+            let s = i18n::strings(self.lang);
             let speaker_desc = updated
                 .active_speaker_name
                 .clone()
-                .unwrap_or_else(|| "Unverändert".to_string());
+                .unwrap_or_else(|| s.osd_unchanged.to_string());
             self.apply_snapshot(updated, false, false);
 
             match target {
                 CycleTarget::Headset { label, .. } => {
                     self.show_osd(
-                        &format!("Headset: {}", label),
-                        &format!("Ton: {}", speaker_desc),
+                        &format!("{}: {}", s.osd_headset_prefix, label),
+                        &format!("{}: {}", s.osd_audio_prefix, speaker_desc),
                         OsdAccent::Info,
                     );
                 }
                 CycleTarget::MicOnly { label, .. } => {
                     self.show_osd(
-                        &format!("Mikrofon: {}", label),
-                        &format!("Ton bleibt: {}", speaker_desc),
+                        &format!("{}: {}", s.osd_mic_prefix, label),
+                        &format!("{}: {}", s.osd_audio_kept_prefix, speaker_desc),
                         OsdAccent::Info,
                     );
                 }
@@ -261,8 +264,9 @@ impl TrayState {
     }
 
     fn show_context_menu(&mut self) {
+        let s = i18n::strings(self.lang);
         let snapshot = match get_snapshot() {
-            Ok(s) => s,
+            Ok(snap) => snap,
             Err(_) => AudioSnapshot {
                 headsets: vec![],
                 microphones: vec![],
@@ -280,7 +284,7 @@ impl TrayState {
             };
 
             if !snapshot.headsets.is_empty() {
-                append_header(hmenu, "── Headset (Mic + Ton) ──");
+                append_header(hmenu, s.header_headset);
                 for (i, hs) in snapshot.headsets.iter().enumerate() {
                     let cmd = CMD_HEADSET_BASE + i as u32;
                     let text = escape_menu_text(&hs.label);
@@ -289,9 +293,9 @@ impl TrayState {
                 let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
             }
 
-            append_header(hmenu, "── Mikrofon ──");
+            append_header(hmenu, s.header_mic);
             if snapshot.microphones.is_empty() {
-                append_disabled_item(hmenu, "(Kein aktives Mikrofon)");
+                append_disabled_item(hmenu, s.no_active_mic);
             } else {
                 for (i, mic) in snapshot.microphones.iter().enumerate() {
                     let cmd = CMD_MIC_BASE + i as u32;
@@ -302,9 +306,9 @@ impl TrayState {
 
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
 
-            append_header(hmenu, "── Ausgabe ──");
+            append_header(hmenu, s.header_output);
             if snapshot.speakers.is_empty() {
-                append_disabled_item(hmenu, "(Kein aktives Ausgabegerät)");
+                append_disabled_item(hmenu, s.no_active_output);
             } else {
                 for (i, spk) in snapshot.speakers.iter().enumerate() {
                     let cmd = CMD_SPEAKER_BASE + i as u32;
@@ -315,7 +319,7 @@ impl TrayState {
 
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
 
-            let cycle_text = HSTRING::from("Nächstes Headset / Mic\tStrg+Alt+Shift+M");
+            let cycle_text = HSTRING::from(s.menu_cycle);
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_CYCLE_NEXT as usize, &cycle_text);
 
             let mute_flag = if snapshot.mic_muted {
@@ -323,7 +327,7 @@ impl TrayState {
             } else {
                 MF_STRING | MF_UNCHECKED
             };
-            let mute_text = HSTRING::from("Mikrofon stummschalten\tAlt+Shift+M");
+            let mute_text = HSTRING::from(s.menu_mute);
             let _ = AppendMenuW(hmenu, mute_flag, CMD_MUTE_TOGGLE as usize, &mute_text);
 
             let autostart_flag = if autostart::is_enabled() {
@@ -331,7 +335,7 @@ impl TrayState {
             } else {
                 MF_STRING | MF_UNCHECKED
             };
-            let autostart_text = HSTRING::from("Autostart mit Windows");
+            let autostart_text = HSTRING::from(s.menu_autostart);
             let _ = AppendMenuW(
                 hmenu,
                 autostart_flag,
@@ -339,12 +343,12 @@ impl TrayState {
                 &autostart_text,
             );
 
-            let settings_text = HSTRING::from("Windows Sound-Einstellungen...");
+            let settings_text = HSTRING::from(s.menu_sound_settings);
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_SOUND_SETTINGS as usize, &settings_text);
 
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
 
-            let exit_text = HSTRING::from("Beenden");
+            let exit_text = HSTRING::from(s.menu_exit);
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_EXIT as usize, &exit_text);
 
             let mut pt = POINT::default();
@@ -373,6 +377,7 @@ impl TrayState {
     }
 
     fn handle_menu_command(&mut self, cmd: u32, snapshot: &AudioSnapshot) {
+        let s = i18n::strings(self.lang);
         if cmd >= CMD_HEADSET_BASE && cmd < CMD_MIC_BASE {
             let idx = (cmd - CMD_HEADSET_BASE) as usize;
             if let Some(hs) = snapshot.headsets.get(idx) {
@@ -380,8 +385,8 @@ impl TrayState {
                 let _ = set_default_device(&hs.speaker_id);
                 self.refresh(false, false);
                 self.show_osd(
-                    &format!("Headset: {}", hs.label),
-                    "Mic + Ton aktiv",
+                    &format!("{}: {}", s.osd_headset_prefix, hs.label),
+                    s.osd_headset_active,
                     OsdAccent::Info,
                 );
             }
@@ -391,8 +396,8 @@ impl TrayState {
                 let _ = set_default_device(&mic.id);
                 self.refresh(false, false);
                 self.show_osd(
-                    &format!("Mikrofon: {}", mic.name),
-                    "Eingabegerät aktiv",
+                    &format!("{}: {}", s.osd_mic_prefix, mic.name),
+                    s.osd_mic_active,
                     OsdAccent::Info,
                 );
             }
@@ -402,8 +407,8 @@ impl TrayState {
                 let _ = set_default_device(&spk.id);
                 self.refresh(false, false);
                 self.show_osd(
-                    &format!("Ausgabe: {}", spk.name),
-                    "Ausgabegerät aktiv",
+                    &format!("{}: {}", s.osd_output_prefix, spk.name),
+                    s.osd_output_active,
                     OsdAccent::Info,
                 );
             }
