@@ -11,13 +11,14 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, KillTimer,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
-    SetMenuItemInfoW, SetTimer, SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage,
-    CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, HICON, HMENU, MENUITEMINFOW, MFS_CHECKED,
-    MFS_UNCHECKED, MFT_RADIOCHECK, MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MSG, SW_SHOWNORMAL, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CREATE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
-    WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, SetMenuItemInfoW, SetTimer, SetWindowLongPtrW, TrackPopupMenuEx,
+    TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, HICON, HMENU, MB_ICONINFORMATION,
+    MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MENUITEMINFOW, MFS_CHECKED, MFS_UNCHECKED, MFT_RADIOCHECK,
+    MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MIIM_FTYPE,
+    MIIM_ID, MIIM_STATE, MIIM_STRING, MSG, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_APP, WM_CREATE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NCCREATE,
+    WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
 };
 
 use crate::audio::{
@@ -43,6 +44,7 @@ const CMD_AUTOSTART_TOGGLE: u32 = 101;
 const CMD_SOUND_SETTINGS: u32 = 102;
 const CMD_EXIT: u32 = 103;
 const CMD_CYCLE_NEXT: u32 = 104;
+const CMD_ABOUT: u32 = 105;
 const CMD_HEADSET_BASE: u32 = 1000;
 const CMD_MIC_BASE: u32 = 2000;
 const CMD_SPEAKER_BASE: u32 = 3000;
@@ -59,6 +61,7 @@ struct TrayState {
     current_icon: HICON,
     osd: Option<OsdOverlay>,
     volume_watcher: Option<VolumeWatchHandle>,
+    about_open: bool,
     _notifier: Option<NotificationHandle>,
 }
 
@@ -107,6 +110,7 @@ impl TrayState {
             current_icon,
             osd,
             volume_watcher,
+            about_open: false,
             _notifier: notifier,
         };
 
@@ -346,6 +350,9 @@ impl TrayState {
             let settings_text = HSTRING::from(s.menu_sound_settings);
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_SOUND_SETTINGS as usize, &settings_text);
 
+            let about_text = HSTRING::from(s.menu_about);
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_ABOUT as usize, &about_text);
+
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
 
             let exit_text = HSTRING::from(s.menu_exit);
@@ -430,12 +437,39 @@ impl TrayState {
                         SW_SHOWNORMAL,
                     );
                 },
+                CMD_ABOUT => self.show_about_dialog(),
                 CMD_EXIT => unsafe {
                     let _ = DestroyWindow(self.hwnd);
                 },
                 _ => {}
             }
         }
+    }
+
+    fn show_about_dialog(&mut self) {
+        if self.about_open {
+            return;
+        }
+        self.about_open = true;
+
+        let s = i18n::strings(self.lang);
+        let title = HSTRING::from(s.about_title);
+        let body = HSTRING::from(i18n::format_about_body(
+            self.lang,
+            env!("CARGO_PKG_VERSION"),
+        ));
+
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = MessageBoxW(
+                self.hwnd,
+                &body,
+                &title,
+                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
+            );
+        }
+
+        self.about_open = false;
     }
 }
 

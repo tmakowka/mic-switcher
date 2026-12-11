@@ -30,7 +30,9 @@ pub struct Strings {
     pub menu_mute: &'static str,
     pub menu_autostart: &'static str,
     pub menu_sound_settings: &'static str,
+    pub menu_about: &'static str,
     pub menu_exit: &'static str,
+    pub about_title: &'static str,
     pub tip_no_mic: &'static str,
     pub tip_no_output: &'static str,
     pub tip_muted_tag: &'static str,
@@ -61,7 +63,9 @@ pub const EN: Strings = Strings {
     menu_mute: "Mute Microphone\tAlt+Shift+M",
     menu_autostart: "Start with Windows",
     menu_sound_settings: "Windows Sound Settings...",
+    menu_about: "About Mic Switcher...",
     menu_exit: "Exit",
+    about_title: "About Mic Switcher",
     tip_no_mic: "No Microphone",
     tip_no_output: "No Output",
     tip_muted_tag: " [Muted]",
@@ -92,7 +96,9 @@ pub const DE: Strings = Strings {
     menu_mute: "Mikrofon stummschalten\tAlt+Shift+M",
     menu_autostart: "Autostart mit Windows",
     menu_sound_settings: "Windows Sound-Einstellungen...",
+    menu_about: "Über Mic Switcher...",
     menu_exit: "Beenden",
+    about_title: "Über Mic Switcher",
     tip_no_mic: "Kein Mikrofon",
     tip_no_output: "Keine Ausgabe",
     tip_muted_tag: " [Stumm]",
@@ -120,6 +126,27 @@ pub fn strings(lang: Lang) -> &'static Strings {
     }
 }
 
+pub fn format_about_body(lang: Lang, version: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "Mic Switcher v{version}\n\n\
+             Compact native Windows 11 audio & microphone switcher.\n\n\
+             Shortcuts:\n\
+             \u{2022} Alt + Shift + M \u{2014} Mute / unmute microphone\n\
+             \u{2022} Ctrl + Alt + Shift + M \u{2014} Cycle headset / microphone\n\n\
+             https://github.com/tmakowka/mic-switcher"
+        ),
+        Lang::De => format!(
+            "Mic Switcher v{version}\n\n\
+             Kompakter nativer Windows-11 Audio- & Mikrofon-Umschalter.\n\n\
+             Tastenkürzel:\n\
+             \u{2022} Alt + Shift + M \u{2014} Mikrofon stumm / aktiv\n\
+             \u{2022} Strg + Alt + Shift + M \u{2014} Headset / Mikrofon wechseln\n\n\
+             https://github.com/tmakowka/mic-switcher"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,5 +162,18 @@ mod tests {
         assert_eq!(from_lang_id(0x0409), Lang::En);
         assert_eq!(from_lang_id(0x0809), Lang::En);
         assert_eq!(from_lang_id(0x040C), Lang::En);
+    }
+
+    #[test]
+    fn test_about_body_contains_version() {
+        let en = format_about_body(Lang::En, "0.1.0");
+        assert!(en.contains("Mic Switcher v0.1.0"));
+        assert!(en.contains("Alt + Shift + M"));
+        assert!(en.contains("Ctrl + Alt + Shift + M"));
+
+        let de = format_about_body(Lang::De, "0.1.0");
+        assert!(de.contains("Mic Switcher v0.1.0"));
+        assert!(de.contains("Alt + Shift + M"));
+        assert!(de.contains("Strg + Alt + Shift + M"));
     }
 }
